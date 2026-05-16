@@ -1,5 +1,6 @@
 from typing import Optional
 import datetime
+import os
 import typer
 import questionary
 from pathlib import Path
@@ -22,6 +23,8 @@ from rich.rule import Rule
 
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.dataflows.utils import safe_ticker_component
+from tradingagents.llm_clients.api_key_env import get_api_key_env
 from cli.models import AnalystType
 from cli.utils import *
 from cli.announcements import fetch_announcements, display_announcements
@@ -35,6 +38,19 @@ app = typer.Typer(
     help="TradingAgents CLI: Multi-Agents LLM Financial Trading Framework",
     add_completion=True,  # Enable shell completion
 )
+
+
+@app.callback(invoke_without_command=True)
+def main(ctx: typer.Context):
+    """Launch the interactive CLI when no subcommand is provided."""
+    if ctx.invoked_subcommand is None:
+        run_analysis()
+
+
+@app.command("_noop", hidden=True)
+def _noop():
+    """Hidden command to keep Typer from collapsing the analyze subcommand."""
+    pass
 
 
 # Create a deque to store recent messages with a maximum length
@@ -1248,6 +1264,143 @@ def run_analysis(checkpoint: bool = False):
         display_complete_report(final_state)
 
 
+SUPPORTED_HEADLESS_PROVIDERS = {
+    "openai": "https://api.openai.com/v1",
+    "google": None,
+    "anthropic": "https://api.anthropic.com/",
+    "xai": "https://api.x.ai/v1",
+    "deepseek": "https://api.deepseek.com",
+    "qwen": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    "qwen-cn": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "glm": "https://api.z.ai/api/paas/v4/",
+    "glm-cn": "https://open.bigmodel.cn/api/paas/v4/",
+    "minimax": "https://api.minimax.io/v1",
+    "minimax-cn": "https://api.minimaxi.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "ollama": None,
+    "lmstudio": None,
+}
+
+HEADLESS_THINKING = {
+    "openai": ("openai_reasoning_effort", {"low", "medium", "high"}),
+    "anthropic": ("anthropic_effort", {"low", "medium", "high"}),
+    "google": ("google_thinking_level", {"minimal", "high"}),
+}
+
+
+def _headless_error(message: str):
+    raise typer.BadParameter(message)
+
+
+def _run_headless_analysis(
+    *, ticker: str | None, analysis_date: str | None, analysts: str | None,
+    research_depth: int | None, llm_provider: str | None, quick_thinker: str | None,
+    deep_thinker: str | None, output_language: str | None, provider_thinking: str | None,
+    backend_url: str | None, save_path: str | None, checkpoint: bool, clear_checkpoints: bool,
+):
+    missing = [name for name, value in {
+        "--ticker": ticker, "--date": analysis_date, "--analysts": analysts,
+        "--research-depth": research_depth, "--llm-provider": llm_provider,
+        "--quick-thinker": quick_thinker, "--deep-thinker": deep_thinker,
+        "--output-language": output_language,
+    }.items() if value is None or (isinstance(value, str) and not value.strip())]
+    if missing:
+        _headless_error("Missing required headless option(s): " + ", ".join(missing))
+
+    try:
+        ticker_safe = safe_ticker_component(ticker.strip().upper())
+    except ValueError as exc:
+        _headless_error(str(exc))
+
+    try:
+        parsed_date = datetime.date.fromisoformat(analysis_date.strip())
+    except ValueError:
+        _headless_error("analysis date must use YYYY-MM-DD format")
+    if parsed_date > datetime.date.today():
+        _headless_error("analysis date cannot be in the future")
+
+    provider = llm_provider.strip().lower()
+    if provider not in SUPPORTED_HEADLESS_PROVIDERS:
+        _headless_error("Unsupported llm-provider. Supported providers: " + ", ".join(SUPPORTED_HEADLESS_PROVIDERS))
+
+    if research_depth not in (1, 3, 5):
+        _headless_error("research-depth must be one of 1, 3, 5")
+
+    if not quick_thinker.strip():
+        _headless_error("quick-thinker cannot be empty")
+    if not deep_thinker.strip():
+        _headless_error("deep-thinker cannot be empty")
+
+    allowed_analysts = set(ANALYST_ORDER)
+    selected_raw = [part.strip().lower() for part in analysts.split(",") if part.strip()]
+    if not selected_raw or any(a not in allowed_analysts for a in selected_raw):
+        _headless_error("analysts must be selected from: market, social, news, fundamentals")
+    selected_analysts = [a for a in ANALYST_ORDER if a in set(selected_raw)]
+
+    default_url = SUPPORTED_HEADLESS_PROVIDERS[provider]
+    env_var = get_api_key_env(provider)
+    resolved_backend_url = backend_url or os.environ.get("OLLAMA_BASE_URL" if provider == "ollama" else "LM_STUDIO_BASE_URL" if provider == "lmstudio" else "") or default_url
+    if provider == "ollama" and not resolved_backend_url:
+        resolved_backend_url = "http://localhost:11434/v1"
+    if provider == "lmstudio" and not resolved_backend_url:
+        resolved_backend_url = "http://localhost:1234/v1"
+
+    config = DEFAULT_CONFIG.copy()
+    config.update({
+        "max_debate_rounds": research_depth,
+        "max_risk_discuss_rounds": research_depth,
+        "quick_think_llm": quick_thinker.strip(),
+        "deep_think_llm": deep_thinker.strip(),
+        "backend_url": resolved_backend_url,
+        "llm_provider": provider,
+        "google_thinking_level": None,
+        "openai_reasoning_effort": None,
+        "anthropic_effort": None,
+        "output_language": output_language.strip(),
+        "checkpoint_enabled": checkpoint,
+    })
+
+    if provider_thinking is not None:
+        thinking = provider_thinking.strip().lower()
+        if provider not in HEADLESS_THINKING:
+            _headless_error(f"provider-thinking is not supported for provider {provider}")
+        config_key, allowed = HEADLESS_THINKING[provider]
+        if thinking not in allowed:
+            _headless_error(f"provider-thinking for {provider} must be one of: {', '.join(sorted(allowed))}")
+        config[config_key] = thinking
+
+    if env_var and not os.environ.get(env_var):
+        _headless_error(f"Missing required environment variable {env_var} for provider {provider}")
+
+    report_path = Path(save_path) if save_path is not None else Path("reports") / f"{ticker_safe}_{parsed_date.isoformat()}"
+    if save_path is None and report_path.exists():
+        _headless_error(f"Default save path already exists: {report_path}")
+
+    if clear_checkpoints:
+        from tradingagents.graph.checkpointer import clear_all_checkpoints
+        n = clear_all_checkpoints(DEFAULT_CONFIG["data_cache_dir"])
+        console.print(f"[yellow]Cleared {n} checkpoint(s).[/yellow]")
+
+    if provider == "lmstudio":
+        try:
+            prepare_lm_studio_models([config["quick_think_llm"], config["deep_think_llm"]], base_url=config.get("backend_url"))
+            config["_lmstudio_prepared"] = True
+        except LMStudioStartupError as exc:
+            console.print(f"[bold red]LM Studio startup failed:[/bold red] {exc}")
+            raise typer.Exit(code=1) from exc
+
+    console.print(f"[cyan]Starting headless analysis for {ticker_safe} on {parsed_date.isoformat()}[/cyan]")
+    graph = TradingAgentsGraph(selected_analysts, config=config, debug=False, callbacks=None)
+    final_state, decision = graph.propagate(ticker_safe, parsed_date.isoformat())
+    try:
+        report_file = save_report_to_disk(final_state, ticker_safe, report_path)
+    except Exception as exc:
+        console.print(f"[red]Error saving report: {exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Analysis complete.[/green] Decision: {decision}")
+    console.print(f"[green]Report saved to:[/green] {report_path} ({Path(report_file).name})")
+
+
 @app.command()
 def analyze(
     checkpoint: bool = typer.Option(
@@ -1260,7 +1413,35 @@ def analyze(
         "--clear-checkpoints",
         help="Delete all saved checkpoints before running (force fresh start).",
     ),
+    headless: bool = typer.Option(False, "--headless", help="Run without interactive prompts or live UI."),
+    ticker: Optional[str] = typer.Option(None, "--ticker", help="Ticker symbol for headless mode."),
+    analysis_date: Optional[str] = typer.Option(None, "--date", help="Analysis date (YYYY-MM-DD) for headless mode."),
+    analysts: Optional[str] = typer.Option(None, "--analysts", help="Comma-separated analyst keys for headless mode."),
+    research_depth: Optional[int] = typer.Option(None, "--research-depth", help="Research depth for headless mode (1, 3, or 5)."),
+    llm_provider: Optional[str] = typer.Option(None, "--llm-provider", help="LLM provider for headless mode."),
+    quick_thinker: Optional[str] = typer.Option(None, "--quick-thinker", help="Quick thinker model for headless mode."),
+    deep_thinker: Optional[str] = typer.Option(None, "--deep-thinker", help="Deep thinker model for headless mode."),
+    provider_thinking: Optional[str] = typer.Option(None, "--provider-thinking", help="Provider thinking level for headless mode."),
+    output_language: Optional[str] = typer.Option(None, "--output-language", help="Output language for headless mode."),
+    backend_url: Optional[str] = typer.Option(None, "--backend-url", help="Backend URL override for supported headless providers."),
+    save_path: Optional[str] = typer.Option(None, "--save-path", help="Report output directory for headless mode."),
 ):
+    headless_values = [
+        ticker, analysis_date, analysts, research_depth, llm_provider, quick_thinker,
+        deep_thinker, provider_thinking, output_language, backend_url, save_path,
+    ]
+    if not headless and any(value is not None for value in headless_values):
+        raise typer.BadParameter("Headless-only options require --headless")
+    if headless:
+        _run_headless_analysis(
+            ticker=ticker, analysis_date=analysis_date, analysts=analysts,
+            research_depth=research_depth, llm_provider=llm_provider,
+            quick_thinker=quick_thinker, deep_thinker=deep_thinker,
+            output_language=output_language, provider_thinking=provider_thinking,
+            backend_url=backend_url, save_path=save_path,
+            checkpoint=checkpoint, clear_checkpoints=clear_checkpoints,
+        )
+        return
     if clear_checkpoints:
         from tradingagents.graph.checkpointer import clear_all_checkpoints
         n = clear_all_checkpoints(DEFAULT_CONFIG["data_cache_dir"])

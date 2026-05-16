@@ -1,0 +1,29 @@
+#!/bin/sh
+# Run the repository-installed TradingAgents CLI from the local virtualenv.
+
+set -u
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || {
+  echo "ta: failed to resolve script directory" >&2
+  exit 1
+}
+VENV_DIR="$SCRIPT_DIR/.venv"
+TRADINGAGENTS_BIN="$VENV_DIR/bin/tradingagents"
+
+if [ ! -d "$VENV_DIR" ]; then
+  echo "ta: virtual environment not found at $VENV_DIR" >&2
+  echo "ta: create it first, then install this project into it." >&2
+  exit 1
+fi
+
+if [ ! -x "$TRADINGAGENTS_BIN" ]; then
+  echo "ta: tradingagents command not found or not executable at $TRADINGAGENTS_BIN" >&2
+  echo "ta: install the project into the virtual environment, for example: .venv/bin/pip install -e ." >&2
+  exit 1
+fi
+
+export VIRTUAL_ENV="$VENV_DIR"
+export PATH="$VENV_DIR/bin:$PATH"
+unset PYTHONHOME
+
+exec "$TRADINGAGENTS_BIN" "$@"

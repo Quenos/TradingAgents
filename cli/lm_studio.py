@@ -96,6 +96,10 @@ def _command_connection_options(target: LMStudioCliTarget | None = None) -> list
     return options
 
 
+def build_ps_command(*, target: LMStudioCliTarget | None = None) -> list[str]:
+    return ["lms", "ps", *_command_connection_options(target), "--json"]
+
+
 def build_unload_command(*, target: LMStudioCliTarget | None = None) -> list[str]:
     return ["lms", "unload", *_command_connection_options(target), "--all"]
 
@@ -121,16 +125,74 @@ def build_estimate_command(model_id: str, *, identifier: str | None = None, targ
     return command
 
 
+def _loaded_model_entries(stdout: str) -> list[dict]:
+    """Return loaded-model entries from ``lms ps --json`` output when parseable."""
+    try:
+        parsed = json.loads(stdout or "")
+    except json.JSONDecodeError:
+        return []
+    if isinstance(parsed, list):
+        return [entry for entry in parsed if isinstance(entry, dict)]
+    if isinstance(parsed, dict):
+        for key in ("models", "loaded", "loadedModels"):
+            value = parsed.get(key)
+            if isinstance(value, list):
+                return [entry for entry in value if isinstance(entry, dict)]
+    return []
+
+
+def _entry_identifiers(entry: dict) -> set[str]:
+    identifier = entry.get("identifier")
+    if isinstance(identifier, str) and identifier:
+        return {identifier}
+
+    # Older/unstructured `lms ps --json` payloads may omit a true loaded-model
+    # identifier. Only then fall back to metadata fields that have historically
+    # exposed a matchable model reference.
+    identifiers: set[str] = set()
+    for key in ("model", "model_id", "modelId", "model_key", "modelKey", "path"):
+        value = entry.get(key)
+        if isinstance(value, str) and value:
+            identifiers.add(value)
+    return identifiers
+
+
+def _entry_context_length(entry: dict) -> int | None:
+    for key in ("contextLength", "context_length", "maxContextLength", "max_context_length", "context"):
+        value = entry.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.isdigit():
+            return int(value)
+    return None
+
+
+def _loaded_with_required_context(entries: Sequence[dict], model_id: str, required_context: int) -> bool:
+    for entry in entries:
+        if model_id not in _entry_identifiers(entry):
+            continue
+        loaded_context = _entry_context_length(entry)
+        # LM Studio versions may omit context from `lms ps --json`; in that case,
+        # treat an identifier match as reusable to avoid unnecessary unload/reload.
+        # When numeric context is present, require it to meet the configured maximum.
+        if loaded_context is None or loaded_context >= required_context:
+            return True
+    return False
+
+
 def prepare_lm_studio_models(
     model_ids: Sequence[str],
     *,
     runner: Callable[[Sequence[str]], subprocess.CompletedProcess] | None = None,
     base_url: str | None = None,
 ) -> None:
-    """Preflight, unload existing LM Studio models, then load distinct IDs at max context."""
+    """Ensure distinct LM Studio model IDs are loaded at configured max context."""
     distinct_model_ids = list(dict.fromkeys(model_ids))
     if not distinct_model_ids:
         return
+    required_contexts = {model_id: resolve_max_context(model_id) for model_id in distinct_model_ids}
     if shutil.which("lms") is None:
         raise LMStudioStartupError(
             "LM Studio CLI 'lms' was not found. Install/enable the LM Studio CLI "
@@ -138,9 +200,19 @@ def prepare_lm_studio_models(
         )
 
     target = resolve_cli_target(base_url)
+    run = runner or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True))
+    ps_cmd = build_ps_command(target=target)
+    ps = run(ps_cmd)
+    if ps.returncode == 0:
+        loaded_entries = _loaded_model_entries(getattr(ps, "stdout", "") or "")
+        if all(
+            _loaded_with_required_context(loaded_entries, model_id, required_contexts[model_id])
+            for model_id in distinct_model_ids
+        ):
+            return
+
     estimate_cmds = [build_estimate_command(model_id, identifier=model_id, target=target) for model_id in distinct_model_ids]
     load_cmds = [build_load_command(model_id, identifier=model_id, target=target) for model_id in distinct_model_ids]
-    run = runner or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True))
     for model_id, estimate_cmd in zip(distinct_model_ids, estimate_cmds):
         estimate = run(estimate_cmd)
         if estimate.returncode != 0:
@@ -182,10 +254,18 @@ def prepare_lm_studio_model(
             "LM Studio CLI 'lms' was not found. Install/enable the LM Studio CLI "
             "and ensure it is on PATH before selecting the lmstudio provider."
         )
+    context_length = resolve_max_context(model_id)
     target = resolve_cli_target(base_url)
+    run = runner or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True))
+    ps_cmd = build_ps_command(target=target)
+    ps = run(ps_cmd)
+    if ps.returncode == 0 and _loaded_with_required_context(
+        _loaded_model_entries(getattr(ps, "stdout", "") or ""), identifier, context_length
+    ):
+        return
+
     estimate_cmd = build_estimate_command(model_id, identifier=identifier, target=target)
     load_cmd = build_load_command(model_id, identifier=identifier, target=target)
-    run = runner or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True))
     estimate = run(estimate_cmd)
     if estimate.returncode != 0:
         stderr = (getattr(estimate, "stderr", "") or "").strip()

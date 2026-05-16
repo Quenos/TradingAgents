@@ -113,12 +113,146 @@ def test_lmstudio_startup_commands_order_context_identifier(monkeypatch):
 
     lm_studio.prepare_lm_studio_model("qwen3.5-122b-a10b", runner=runner)
     assert calls == [
+        ["lms", "ps", "--json"],
         ["lms", "load", "--estimate-only", "qwen3.5-122b-a10b", "--context-length", "262144", "--identifier", "qwen3.5-122b-a10b"],
         ["lms", "unload", "--all"],
         ["lms", "load", "qwen3.5-122b-a10b", "--context-length", "262144", "--identifier", "qwen3.5-122b-a10b"],
     ]
     assert "max" not in calls[1]
     assert lm_studio.resolve_max_context("qwen3.5-122b-a10b") == 262144
+
+
+def test_lmstudio_required_model_already_loaded_skips_unload_and_load(monkeypatch):
+    from cli import lm_studio
+
+    monkeypatch.setattr(lm_studio.shutil, "which", lambda name: "/usr/local/bin/lms")
+    calls = []
+
+    def runner(cmd):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            '[{"identifier":"qwen3.5-122b-a10b","contextLength":262144}]',
+            "",
+        )
+
+    lm_studio.prepare_lm_studio_model("qwen3.5-122b-a10b", runner=runner)
+    assert calls == [["lms", "ps", "--json"]]
+
+
+def test_lmstudio_loaded_fallback_metadata_match_skips_unload_and_load(monkeypatch):
+    from cli import lm_studio
+
+    monkeypatch.setattr(lm_studio.shutil, "which", lambda name: "/usr/local/bin/lms")
+    calls = []
+
+    def runner(cmd):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            '[{"model":"qwen3.5-122b-a10b","contextLength":262144}]',
+            "",
+        )
+
+    lm_studio.prepare_lm_studio_models(["qwen3.5-122b-a10b"], runner=runner)
+
+    assert calls == [["lms", "ps", "--json"]]
+    assert [call for call in calls if call[:3] == ["lms", "unload", "--all"]] == []
+    assert [call for call in calls if call[:2] == ["lms", "load"] and "--estimate-only" not in call] == []
+
+
+def test_lmstudio_loaded_metadata_match_does_not_replace_identifier_match(monkeypatch):
+    from cli import lm_studio
+
+    monkeypatch.setenv("LM_STUDIO_MODEL_MAX_CONTEXTS", '{"custom-local": 32768}')
+    monkeypatch.setattr(lm_studio.shutil, "which", lambda name: "/usr/local/bin/lms")
+    calls = []
+
+    def runner(cmd):
+        calls.append(list(cmd))
+        stdout = (
+            '[{"identifier":"other","model":"custom-local","modelId":"custom-local",'
+            '"model_id":"custom-local","path":"custom-local","modelKey":"custom-local",'
+            '"contextLength":32768}]'
+            if cmd[:2] == ["lms", "ps"]
+            else ""
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    lm_studio.prepare_lm_studio_model("custom-local", runner=runner)
+    assert calls == [
+        ["lms", "ps", "--json"],
+        ["lms", "load", "--estimate-only", "custom-local", "--context-length", "32768", "--identifier", "custom-local"],
+        ["lms", "unload", "--all"],
+        ["lms", "load", "custom-local", "--context-length", "32768", "--identifier", "custom-local"],
+    ]
+
+
+def test_lmstudio_loaded_identifier_without_context_is_reused(monkeypatch):
+    from cli import lm_studio
+
+    monkeypatch.setattr(lm_studio.shutil, "which", lambda name: "/usr/local/bin/lms")
+    calls = []
+
+    def runner(cmd):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, '[{"identifier":"qwen3.5-122b-a10b"}]', "")
+
+    lm_studio.prepare_lm_studio_model("qwen3.5-122b-a10b", runner=runner)
+    assert calls == [["lms", "ps", "--json"]]
+
+
+def test_lmstudio_loaded_identifier_with_insufficient_context_reloads(monkeypatch):
+    from cli import lm_studio
+
+    monkeypatch.setattr(lm_studio.shutil, "which", lambda name: "/usr/local/bin/lms")
+    calls = []
+
+    def runner(cmd):
+        calls.append(list(cmd))
+        stdout = '[{"identifier":"qwen3.5-122b-a10b","contextLength":4096}]' if cmd[:2] == ["lms", "ps"] else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    lm_studio.prepare_lm_studio_model("qwen3.5-122b-a10b", runner=runner)
+    assert [call[:2] for call in calls] == [["lms", "ps"], ["lms", "load"], ["lms", "unload"], ["lms", "load"]]
+
+
+def test_lmstudio_multiple_required_models_already_loaded_skip_unload(monkeypatch):
+    from cli import lm_studio
+
+    monkeypatch.setenv("LM_STUDIO_MODEL_MAX_CONTEXTS", '{"custom-local": 32768}')
+    monkeypatch.setattr(lm_studio.shutil, "which", lambda name: "/usr/local/bin/lms")
+    calls = []
+
+    def runner(cmd):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            '[{"identifier":"qwen3.5-122b-a10b","contextLength":262144},{"identifier":"custom-local","contextLength":32768}]',
+            "",
+        )
+
+    lm_studio.prepare_lm_studio_models(["qwen3.5-122b-a10b", "custom-local"], runner=runner)
+    assert calls == [["lms", "ps", "--json"]]
+
+
+def test_lmstudio_multiple_required_models_one_missing_reloads_all_required(monkeypatch):
+    from cli import lm_studio
+
+    monkeypatch.setenv("LM_STUDIO_MODEL_MAX_CONTEXTS", '{"custom-local": 32768}')
+    monkeypatch.setattr(lm_studio.shutil, "which", lambda name: "/usr/local/bin/lms")
+    calls = []
+
+    def runner(cmd):
+        calls.append(list(cmd))
+        stdout = '[{"identifier":"qwen3.5-122b-a10b","contextLength":262144}]' if cmd[:2] == ["lms", "ps"] else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    lm_studio.prepare_lm_studio_models(["qwen3.5-122b-a10b", "custom-local"], runner=runner)
+    assert [call[:2] for call in calls] == [["lms", "ps"], ["lms", "load"], ["lms", "load"], ["lms", "unload"], ["lms", "load"], ["lms", "load"]]
 
 
 def test_main_lmstudio_confirms_endpoint_before_key_and_model_selection(monkeypatch):
@@ -223,6 +357,7 @@ def test_lmstudio_loads_all_distinct_selected_models(monkeypatch):
 
     lm_studio.prepare_lm_studio_models(["qwen3.5-122b-a10b", "custom-local", "qwen3.5-122b-a10b"], runner=runner)
     assert calls == [
+        ["lms", "ps", "--json"],
         ["lms", "load", "--estimate-only", "qwen3.5-122b-a10b", "--context-length", "262144", "--identifier", "qwen3.5-122b-a10b"],
         ["lms", "load", "--estimate-only", "custom-local", "--context-length", "32768", "--identifier", "custom-local"],
         ["lms", "unload", "--all"],
@@ -278,7 +413,10 @@ def test_lmstudio_preflight_failure_does_not_unload(monkeypatch):
 
     with pytest.raises(lm_studio.LMStudioStartupError, match="preflight"):
         lm_studio.prepare_lm_studio_model("custom-local", runner=runner)
-    assert calls == [["lms", "load", "--estimate-only", "custom-local", "--context-length", "32768", "--identifier", "custom-local"]]
+    assert calls == [
+        ["lms", "ps", "--json"],
+        ["lms", "load", "--estimate-only", "custom-local", "--context-length", "32768", "--identifier", "custom-local"],
+    ]
     assert not any("unload" in call for call in calls)
 
 
@@ -298,6 +436,7 @@ def test_lmstudio_remote_base_url_uses_cli_host(monkeypatch):
         base_url="http://remote-lmstudio:1234/v1",
     )
     assert calls == [
+        ["lms", "ps", "--host", "remote-lmstudio", "--port", "1234", "--json"],
         ["lms", "load", "--estimate-only", "--host", "remote-lmstudio", "--port", "1234", "qwen3.5-122b-a10b", "--context-length", "262144", "--identifier", "qwen3.5-122b-a10b"],
         ["lms", "unload", "--host", "remote-lmstudio", "--port", "1234", "--all"],
         ["lms", "load", "--host", "remote-lmstudio", "--port", "1234", "qwen3.5-122b-a10b", "--context-length", "262144", "--identifier", "qwen3.5-122b-a10b"],
@@ -316,8 +455,9 @@ def test_lmstudio_env_base_url_uses_remote_startup_target(monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     lm_studio.prepare_lm_studio_model("qwen3.5-122b-a10b", runner=runner)
-    assert calls[0][:7] == ["lms", "load", "--estimate-only", "--host", "env-lmstudio", "--port", "4321"]
-    assert calls[1] == ["lms", "unload", "--host", "env-lmstudio", "--port", "4321", "--all"]
+    assert calls[0] == ["lms", "ps", "--host", "env-lmstudio", "--port", "4321", "--json"]
+    assert calls[1][:7] == ["lms", "load", "--estimate-only", "--host", "env-lmstudio", "--port", "4321"]
+    assert calls[2] == ["lms", "unload", "--host", "env-lmstudio", "--port", "4321", "--all"]
 
 
 def test_lmstudio_env_base_url_uses_local_custom_port_startup_target(monkeypatch):
@@ -332,8 +472,9 @@ def test_lmstudio_env_base_url_uses_local_custom_port_startup_target(monkeypatch
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     lm_studio.prepare_lm_studio_model("qwen3.5-122b-a10b", runner=runner)
-    assert calls[0][:7] == ["lms", "load", "--estimate-only", "--host", "localhost", "--port", "4321"]
-    assert calls[1] == ["lms", "unload", "--host", "localhost", "--port", "4321", "--all"]
+    assert calls[0] == ["lms", "ps", "--host", "localhost", "--port", "4321", "--json"]
+    assert calls[1][:7] == ["lms", "load", "--estimate-only", "--host", "localhost", "--port", "4321"]
+    assert calls[2] == ["lms", "unload", "--host", "localhost", "--port", "4321", "--all"]
 
 
 def test_lmstudio_programmatic_base_url_uses_local_custom_port_startup_target(monkeypatch):
@@ -351,8 +492,9 @@ def test_lmstudio_programmatic_base_url_uses_local_custom_port_startup_target(mo
         runner=runner,
         base_url="http://127.0.0.1:4321/v1",
     )
-    assert calls[0][:7] == ["lms", "load", "--estimate-only", "--host", "127.0.0.1", "--port", "4321"]
-    assert calls[1] == ["lms", "unload", "--host", "127.0.0.1", "--port", "4321", "--all"]
+    assert calls[0] == ["lms", "ps", "--host", "127.0.0.1", "--port", "4321", "--json"]
+    assert calls[1][:7] == ["lms", "load", "--estimate-only", "--host", "127.0.0.1", "--port", "4321"]
+    assert calls[2] == ["lms", "unload", "--host", "127.0.0.1", "--port", "4321", "--all"]
 
 
 def test_lmstudio_invalid_model_does_not_unload(monkeypatch):

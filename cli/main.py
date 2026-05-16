@@ -26,6 +26,7 @@ from cli.models import AnalystType
 from cli.utils import *
 from cli.announcements import fetch_announcements, display_announcements
 from cli.stats_handler import StatsCallbackHandler
+from cli.lm_studio import prepare_lm_studio_models, LMStudioStartupError
 
 console = Console()
 
@@ -562,10 +563,12 @@ def get_user_selections():
     elif selected_llm_provider == "glm":
         selected_llm_provider, backend_url = ask_glm_region()
 
-    # For Ollama, surface the resolved endpoint (OLLAMA_BASE_URL vs default)
-    # before model selection so it's obvious where we're connecting.
+    # For local providers, surface the resolved endpoint (env vs default)
+    # before API-key/model selection so it's obvious where we're connecting.
     if selected_llm_provider == "ollama":
         confirm_ollama_endpoint(backend_url)
+    elif selected_llm_provider == "lmstudio":
+        confirm_lmstudio_endpoint(backend_url)
 
     # Confirm the provider's API key is present; prompt the user to paste
     # one and persist it to .env if it's missing, so the analysis run
@@ -978,6 +981,17 @@ def run_analysis(checkpoint: bool = False):
     config["anthropic_effort"] = selections.get("anthropic_effort")
     config["output_language"] = selections.get("output_language", "English")
     config["checkpoint_enabled"] = checkpoint
+
+    if config["llm_provider"] == "lmstudio":
+        try:
+            prepare_lm_studio_models(
+                [config["quick_think_llm"], config["deep_think_llm"]],
+                base_url=config.get("backend_url"),
+            )
+            config["_lmstudio_prepared"] = True
+        except LMStudioStartupError as exc:
+            console.print(f"[bold red]LM Studio startup failed:[/bold red] {exc}")
+            raise typer.Exit(code=1) from exc
 
     # Create stats callback handler for tracking LLM/tool calls
     stats_handler = StatsCallbackHandler()

@@ -152,20 +152,24 @@ _PROVIDER_BASE_URL = {
     "minimax-cn": "https://api.minimaxi.com/v1",
     "openrouter": "https://openrouter.ai/api/v1",
     "ollama":     "http://localhost:11434/v1",
+    "lmstudio":   "http://localhost:1234/v1",
 }
 
 
 def _resolve_provider_base_url(provider: str) -> Optional[str]:
     """Default base URL for ``provider``, with env-var overrides where defined.
 
-    Currently only Ollama supports an env-var override (``OLLAMA_BASE_URL``),
-    matching the convention in the broader Ollama tooling ecosystem so users
-    can point at a remote ollama-serve without editing code. The check is
-    call-time, not import-time, so tests that monkeypatch the env after
-    import behave correctly.
+    Local OpenAI-compatible runtimes support env-var overrides matching their
+    ecosystem conventions. The check is call-time, not import-time, so tests
+    that monkeypatch the env after import behave correctly.
     """
-    if provider == "ollama":
-        env_url = os.environ.get("OLLAMA_BASE_URL")
+    env_overrides = {
+        "ollama": "OLLAMA_BASE_URL",
+        "lmstudio": "LM_STUDIO_BASE_URL",
+    }
+    env_var = env_overrides.get(provider)
+    if env_var:
+        env_url = os.environ.get(env_var)
         if env_url:
             return env_url
     return _PROVIDER_BASE_URL.get(provider)
@@ -212,7 +216,7 @@ class OpenAIClient(BaseLLMClient):
                         f"(e.g. add {api_key_env}=your_key to your .env file)."
                     )
             else:
-                llm_kwargs["api_key"] = "ollama"
+                llm_kwargs["api_key"] = "local-runtime"
         elif self.base_url:
             llm_kwargs["base_url"] = self.base_url
 

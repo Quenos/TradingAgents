@@ -157,6 +157,8 @@ For enterprise providers (e.g. Azure OpenAI, AWS Bedrock), copy `.env.enterprise
 
 For local models, configure Ollama with `llm_provider: "ollama"`. The default endpoint is `http://localhost:11434/v1`; set `OLLAMA_BASE_URL` to point at a remote `ollama-serve`. Pull models with `ollama pull <name>`, and pick "Custom model ID" in the CLI for any model not listed by default.
 
+LM Studio is also supported with `llm_provider: "lmstudio"` next to Ollama. Start LM Studio's local OpenAI-compatible server (default `http://localhost:1234/v1`, override with `LM_STUDIO_BASE_URL`) and enable/install the `lms` CLI. Use `lms ls` to find local model keys. Before an LM Studio analysis run, TradingAgents runs `lms unload --all` and then `lms load <model_key> --context-length <number> --identifier <selected-model-id>` for each distinct selected quick/deep model. Context length is always the implementation's model-specific maximum numeric value (no smaller override and no `--context-length max`); the intended model `qwen3.5-122b-a10b` maps to `262144` tokens and appears first in the LM Studio quick/deep provider lists. For "Custom model ID" entries, provide a max-context mapping such as `LM_STUDIO_MODEL_MAX_CONTEXTS='{"my-model":32768}'`.
+
 Alternatively, copy `.env.example` to `.env` and fill in your keys:
 ```bash
 cp .env.example .env
@@ -189,7 +191,7 @@ An interface will appear showing results as they load, letting you track the age
 
 ### Implementation Details
 
-We built TradingAgents with LangGraph to ensure flexibility and modularity. The framework supports multiple LLM providers: OpenAI, Google, Anthropic, xAI, DeepSeek, Qwen (Alibaba DashScope, international and China endpoints), GLM (Zhipu), MiniMax (global + China), OpenRouter, Ollama for local models, and Azure OpenAI for enterprise.
+We built TradingAgents with LangGraph to ensure flexibility and modularity. The framework supports multiple LLM providers: OpenAI, Google, Anthropic, xAI, DeepSeek, Qwen (Alibaba DashScope, international and China endpoints), GLM (Zhipu), MiniMax (global + China), OpenRouter, Ollama and LM Studio for local models, and Azure OpenAI for enterprise.
 
 ### Python Usage
 
@@ -213,7 +215,7 @@ from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.default_config import DEFAULT_CONFIG
 
 config = DEFAULT_CONFIG.copy()
-config["llm_provider"] = "openai"        # openai, google, anthropic, xai, deepseek, qwen, qwen-cn, glm, glm-cn, minimax, minimax-cn, openrouter, ollama, azure
+config["llm_provider"] = "openai"        # openai, google, anthropic, xai, deepseek, qwen, qwen-cn, glm, glm-cn, minimax, minimax-cn, openrouter, ollama, lmstudio, azure
 config["deep_think_llm"] = "gpt-5.4"     # Model for complex reasoning
 config["quick_think_llm"] = "gpt-5.4-mini" # Model for quick tasks
 config["max_debate_rounds"] = 2

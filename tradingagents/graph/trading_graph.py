@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 from langgraph.prebuilt import ToolNode
 
 from tradingagents.llm_clients import create_llm_client
+from cli.lm_studio import prepare_lm_studio_models, resolve_startup_base_url
 
 from tradingagents.agents import *
 from tradingagents.default_config import DEFAULT_CONFIG
@@ -75,6 +76,16 @@ class TradingAgentsGraph:
         # Create necessary directories
         os.makedirs(self.config["data_cache_dir"], exist_ok=True)
         os.makedirs(self.config["results_dir"], exist_ok=True)
+
+        if (
+            self.config.get("llm_provider", "").lower() == "lmstudio"
+            and not self.config.get("_lmstudio_prepared")
+        ):
+            prepare_lm_studio_models(
+                [self.config["quick_think_llm"], self.config["deep_think_llm"]],
+                base_url=resolve_startup_base_url(self.config.get("backend_url")),
+            )
+            self.config["_lmstudio_prepared"] = True
 
         # Initialize LLMs with provider-specific thinking configuration
         llm_kwargs = self._get_provider_kwargs()

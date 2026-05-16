@@ -153,6 +153,16 @@ MODEL_OPTIONS: ProviderModeOptions = {
     # so the two provider keys share one model list.
     "minimax": _MINIMAX_MODELS,
     "minimax-cn": _MINIMAX_MODELS,
+    "lmstudio": {
+        "quick": [
+            ("Qwen3.5 122B A10B - Intended LM Studio model, 256K ctx", "qwen3.5-122b-a10b"),
+            ("Custom model ID", "custom"),
+        ],
+        "deep": [
+            ("Qwen3.5 122B A10B - Intended LM Studio model, 256K ctx", "qwen3.5-122b-a10b"),
+            ("Custom model ID", "custom"),
+        ],
+    },
     # OpenRouter: fetched dynamically. Azure: any deployed model name.
     # Ollama display labels intentionally omit a "local" marker — the
     # endpoint is now configurable via OLLAMA_BASE_URL, so the same labels

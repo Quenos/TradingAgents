@@ -238,6 +238,7 @@ def select_llm_provider() -> tuple[str, str | None]:
     # (convention from the broader Ollama ecosystem); falls back to the
     # localhost default when unset.
     ollama_url = os.environ.get("OLLAMA_BASE_URL") or "http://localhost:11434/v1"
+    lmstudio_url = os.environ.get("LM_STUDIO_BASE_URL") or "http://localhost:1234/v1"
     # (display_name, provider_key, base_url)
     PROVIDERS = [
         ("OpenAI", "openai", "https://api.openai.com/v1"),
@@ -251,6 +252,7 @@ def select_llm_provider() -> tuple[str, str | None]:
         ("OpenRouter", "openrouter", "https://openrouter.ai/api/v1"),
         ("Azure OpenAI", "azure", None),
         ("Ollama", "ollama", ollama_url),
+        ("LM Studio", "lmstudio", lmstudio_url),
     ]
 
     choice = questionary.select(
@@ -417,34 +419,49 @@ def ask_minimax_region() -> tuple[str, str]:
     ).ask()
 
 
-def confirm_ollama_endpoint(url: str) -> None:
-    """Show the resolved Ollama endpoint after provider selection.
+def confirm_local_provider_endpoint(provider: str, url: str) -> None:
+    """Show the resolved local OpenAI-compatible endpoint after selection."""
+    provider_lower = provider.lower()
+    if provider_lower == "lmstudio":
+        display_name = "LM Studio"
+        env_var = "LM_STUDIO_BASE_URL"
+        port = "1234"
+        example = "http://<host>:1234/v1"
+    else:
+        display_name = "Ollama"
+        env_var = "OLLAMA_BASE_URL"
+        port = "11434"
+        example = "http://<host>:11434/v1"
 
-    Surfaces three things the user benefits from seeing before model
-    selection: which URL we'll actually hit, where it came from
-    (\`OLLAMA_BASE_URL\` vs default), and a soft warning if the URL is
-    missing the scheme/port that ollama-serve expects. The warning is
-    advisory only — we don't reject malformed input, since the user may
-    be doing something deliberately unusual (e.g. a reverse-proxy path).
-    """
-    from_env = os.environ.get("OLLAMA_BASE_URL")
-    origin = " (from OLLAMA_BASE_URL)" if from_env and from_env == url else ""
-    console.print(f"[green]✓ Using Ollama at {url}{origin}[/green]")
+    from_env = os.environ.get(env_var)
+    origin = f" (from {env_var})" if from_env and from_env == url else ""
+    console.print(f"[green]✓ Using {display_name} at {url}{origin}[/green]")
 
     if not url.startswith(("http://", "https://")):
         console.print(
             f"[yellow]Note: {url!r} is missing a scheme. "
-            f"Ollama-serve typically expects a URL like "
-            f"http://<host>:11434/v1.[/yellow]"
+            f"{display_name} typically expects a URL like {example}.[/yellow]"
         )
-    elif ":11434" not in url and "://localhost" not in url and "://127.0.0.1" not in url:
-        # Soft hint when the port differs from the ollama-serve default
-        # and the host isn't local (where users sometimes proxy on :80).
+    elif f":{port}" not in url and "://localhost" not in url and "://127.0.0.1" not in url:
         console.print(
-            f"[yellow]Note: {url!r} doesn't include port 11434. "
-            f"Make sure your remote ollama-serve listens on the port "
-            f"shown above.[/yellow]"
+            f"[yellow]Note: {url!r} doesn't include port {port}. "
+            f"Make sure your remote {display_name} server listens on the port shown above.[/yellow]"
         )
+
+    if provider_lower == "lmstudio" and url.startswith(("http://", "https://")) and not url.rstrip("/").endswith("/v1"):
+        console.print(
+            f"[yellow]Note: LM Studio's OpenAI-compatible endpoint usually ends with /v1.[/yellow]"
+        )
+
+
+def confirm_ollama_endpoint(url: str) -> None:
+    """Show the resolved Ollama endpoint after provider selection."""
+    confirm_local_provider_endpoint("ollama", url)
+
+
+def confirm_lmstudio_endpoint(url: str) -> None:
+    """Show the resolved LM Studio endpoint after provider selection."""
+    confirm_local_provider_endpoint("lmstudio", url)
 
 
 def ensure_api_key(provider: str) -> Optional[str]:

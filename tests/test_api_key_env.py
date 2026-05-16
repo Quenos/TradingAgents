@@ -24,7 +24,7 @@ def test_every_select_llm_provider_choice_has_an_entry():
         "qwen", "qwen-cn",
         "glm", "glm-cn",
         "minimax", "minimax-cn",
-        "openrouter", "azure", "ollama",
+        "openrouter", "azure", "ollama", "lmstudio",
     }
     assert expected.issubset(PROVIDER_API_KEY_ENV.keys())
 
@@ -55,6 +55,11 @@ def test_ollama_has_no_key():
     assert get_api_key_env("ollama") is None
 
 
+def test_lmstudio_has_no_key():
+    assert PROVIDER_API_KEY_ENV["lmstudio"] is None
+    assert get_api_key_env("lmstudio") is None
+
+
 def test_unknown_provider_returns_none():
     assert get_api_key_env("not-a-real-provider") is None
 
@@ -81,11 +86,12 @@ def test_ensure_api_key_returns_existing(monkeypatch, cli_utils):
     assert result == "sk-already-set"
 
 
-def test_ensure_api_key_no_op_for_ollama(monkeypatch, cli_utils):
-    # Even with no env var set, ollama should not prompt and should return None.
+@pytest.mark.parametrize("provider", ["ollama", "lmstudio"])
+def test_ensure_api_key_no_op_for_local_runtimes(monkeypatch, cli_utils, provider):
+    # Local runtimes should not prompt and should return None.
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with patch.object(cli_utils, "questionary") as mock_q:
-        result = cli_utils.ensure_api_key("ollama")
+        result = cli_utils.ensure_api_key(provider)
     assert result is None
     mock_q.password.assert_not_called()
 

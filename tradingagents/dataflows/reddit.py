@@ -1,9 +1,8 @@
 """Reddit search fetcher for ticker-specific discussion posts.
 
-Uses Reddit's public JSON endpoints (``reddit.com/r/{sub}/search.json``)
-which do not require an API key. Public throughput is ~10 requests per
-minute per IP, well within budget for a single agent run that queries
-a handful of finance subreddits per ticker.
+Uses Reddit's authenticated OAuth API when ``REDDIT_CLIENT_ID`` and
+``REDDIT_CLIENT_SECRET`` are configured. Without credentials, falls back to
+Reddit's public JSON endpoints (``reddit.com/r/{sub}/search.json``).
 
 Returns formatted plaintext blocks ready for prompt injection. Degrades
 gracefully — returns a placeholder string rather than raising, so callers
@@ -14,16 +13,21 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from typing import Iterable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import requests
+
 logger = logging.getLogger(__name__)
 
 _API = "https://www.reddit.com/r/{sub}/search.json?{qs}"
-_UA = "tradingagents/0.2 (+https://github.com/TauricResearch/TradingAgents)"
+_OAUTH_API = "https://oauth.reddit.com/r/{sub}/search"
+_TOKEN_API = "https://www.reddit.com/api/v1/access_token"
+_DEFAULT_UA = "tradingagents/0.2 (+https://github.com/TauricResearch/TradingAgents)"
 
 # Default subreddits ordered roughly by signal density for ticker-specific
 # discussion. wallstreetbets has the most volume but most noise; stocks /
@@ -31,7 +35,74 @@ _UA = "tradingagents/0.2 (+https://github.com/TauricResearch/TradingAgents)"
 DEFAULT_SUBREDDITS = ("wallstreetbets", "stocks", "investing")
 
 
-def _fetch_subreddit(
+def _user_agent() -> str:
+    return os.getenv("REDDIT_USER_AGENT") or _DEFAULT_UA
+
+
+def _reddit_credentials() -> tuple[str, str] | None:
+    client_id = os.getenv("REDDIT_CLIENT_ID")
+    client_secret = os.getenv("REDDIT_CLIENT_SECRET")
+    if not client_id or not client_secret:
+        return None
+    return client_id, client_secret
+
+
+def _get_oauth_token(timeout: float) -> str | None:
+    credentials = _reddit_credentials()
+    if credentials is None:
+        return None
+    try:
+        resp = requests.post(
+            _TOKEN_API,
+            auth=credentials,
+            data={"grant_type": "client_credentials"},
+            headers={"User-Agent": _user_agent()},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        token = resp.json().get("access_token")
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("Reddit OAuth token request failed: %s", exc)
+        return None
+    return token if isinstance(token, str) and token else None
+
+
+def _fetch_subreddit_oauth(
+    ticker: str,
+    sub: str,
+    limit: int,
+    timeout: float,
+    token: str,
+) -> list[dict]:
+    params = {
+        "q": ticker,
+        "restrict_sr": "on",
+        "sort": "new",
+        "t": "week",  # last 7 days
+        "limit": limit,
+    }
+    headers = {
+        "User-Agent": _user_agent(),
+        "Accept": "application/json",
+        "Authorization": f"Bearer {token}",
+    }
+    try:
+        resp = requests.get(
+            _OAUTH_API.format(sub=sub),
+            params=params,
+            headers=headers,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("Authenticated Reddit fetch failed for r/%s · %s: %s", sub, ticker, exc)
+        return []
+    children = (payload.get("data") or {}).get("children") or []
+    return [c.get("data", {}) for c in children if isinstance(c, dict)]
+
+
+def _fetch_subreddit_public(
     ticker: str,
     sub: str,
     limit: int,
@@ -45,7 +116,7 @@ def _fetch_subreddit(
         "limit": limit,
     })
     url = _API.format(sub=sub, qs=qs)
-    req = Request(url, headers={"User-Agent": _UA, "Accept": "application/json"})
+    req = Request(url, headers={"User-Agent": _user_agent(), "Accept": "application/json"})
     try:
         with urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read())
@@ -54,6 +125,21 @@ def _fetch_subreddit(
         return []
     children = (payload.get("data") or {}).get("children") or []
     return [c.get("data", {}) for c in children if isinstance(c, dict)]
+
+
+def _fetch_subreddit(
+    ticker: str,
+    sub: str,
+    limit: int,
+    timeout: float,
+) -> list[dict]:
+    if _reddit_credentials() is None:
+        return _fetch_subreddit_public(ticker, sub, limit, timeout)
+
+    token = _get_oauth_token(timeout)
+    if token is None:
+        return []
+    return _fetch_subreddit_oauth(ticker, sub, limit, timeout, token)
 
 
 def fetch_reddit_posts(

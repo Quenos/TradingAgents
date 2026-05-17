@@ -5,6 +5,7 @@ import subprocess
 from unittest.mock import patch
 
 import pytest
+from pydantic import BaseModel
 
 
 def test_lmstudio_api_key_mapping_and_no_prompt(monkeypatch):
@@ -36,6 +37,54 @@ def test_lmstudio_resolver_default_env_and_explicit_precedence(monkeypatch):
     llm = client.get_llm()
     assert "explicit-lmstudio" in str(llm.openai_api_base)
     assert "remote-lmstudio" not in str(llm.openai_api_base)
+
+
+def _bound_kwargs(runnable):
+    first = runnable.steps[0] if hasattr(runnable, "steps") else runnable
+    return getattr(first, "kwargs", {})
+
+
+class _StructuredSample(BaseModel):
+    answer: str
+
+
+def test_lmstudio_structured_output_suppresses_object_tool_choice_for_known_model():
+    from tradingagents.llm_clients.openai_client import OpenAIClient
+
+    llm = OpenAIClient(
+        model="qwen3.5-122b-a10b",
+        provider="lmstudio",
+        base_url="http://localhost:1234/v1",
+    ).get_llm()
+
+    kwargs = _bound_kwargs(llm.with_structured_output(_StructuredSample))
+    assert kwargs.get("tool_choice") is None or "tool_choice" not in kwargs
+    assert any(
+        tool.get("function", {}).get("name") == "_StructuredSample"
+        for tool in kwargs.get("tools", [])
+    )
+
+
+def test_lmstudio_structured_output_suppresses_object_tool_choice_for_custom_model():
+    from tradingagents.llm_clients.openai_client import OpenAIClient
+
+    llm = OpenAIClient(
+        model="custom-local-model",
+        provider="lmstudio",
+        base_url="http://localhost:1234/v1",
+    ).get_llm()
+
+    kwargs = _bound_kwargs(llm.with_structured_output(_StructuredSample))
+    assert kwargs.get("tool_choice") is None or "tool_choice" not in kwargs
+
+
+def test_openai_structured_output_still_sends_function_tool_choice_object():
+    from tradingagents.llm_clients.openai_client import NormalizedChatOpenAI
+
+    llm = NormalizedChatOpenAI(model="gpt-4.1", api_key="placeholder")
+
+    kwargs = _bound_kwargs(llm.with_structured_output(_StructuredSample))
+    assert isinstance(kwargs.get("tool_choice"), dict)
 
 
 def test_factory_recognizes_lmstudio():

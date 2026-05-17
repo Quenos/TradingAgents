@@ -109,6 +109,24 @@ class DeepSeekChatOpenAI(NormalizedChatOpenAI):
         return chat_result
 
 
+class LMStudioChatOpenAI(NormalizedChatOpenAI):
+    """LM Studio-specific OpenAI-compatible client quirks.
+
+    LM Studio accepts OpenAI-compatible tool definitions but rejects
+    LangChain's structured-output function-spec object for ``tool_choice``;
+    it only accepts string values such as ``none``, ``auto``, or ``required``.
+    Suppress LangChain's default object while still binding the schema as a
+    tool.
+    """
+
+    def with_structured_output(self, schema, *, method=None, **kwargs):
+        caps = get_capabilities(self.model_name)
+        method = method or caps.preferred_structured_method
+        if method == "function_calling":
+            kwargs.setdefault("tool_choice", None)
+        return super().with_structured_output(schema, method=method, **kwargs)
+
+
 class MinimaxChatOpenAI(NormalizedChatOpenAI):
     """MiniMax-specific overrides on top of the OpenAI-compatible client.
 
@@ -234,6 +252,8 @@ class OpenAIClient(BaseLLMClient):
         # base NormalizedChatOpenAI stays free of provider branches.
         if self.provider == "deepseek":
             chat_cls = DeepSeekChatOpenAI
+        elif self.provider == "lmstudio":
+            chat_cls = LMStudioChatOpenAI
         elif self.provider in ("minimax", "minimax-cn"):
             chat_cls = MinimaxChatOpenAI
         else:
